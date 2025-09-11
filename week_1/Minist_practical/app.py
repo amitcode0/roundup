@@ -1,87 +1,71 @@
 import streamlit as st
-import tensorflow as tf
-from PIL import Image
 import numpy as np
-import cv2 # OpenCV for image processing
+import cv2
+from tensorflow.keras.models import load_model
+from PIL import Image
 
-# --- MODEL LOADING ---
-# Use st.cache_resource to load the model only once
-@st.cache_resource
-def load_keras_model():
-    """Loads the pre-trained Keras model from the file."""
-    try:
-        model = tf.keras.models.load_model('mnist_digit_sum_model.keras')
-        return model
-    except Exception as e:
-        st.error(f"Error loading model: {e}")
-        st.error("Make sure 'mnist_digit_sum_model.keras' is in the same folder.")
-        return None
+# Load trained MNIST digit classifier
+digit_model = load_model("mnist_digit_model.h5")
 
-# --- IMAGE PREPROCESSING ---
-def preprocess_image(image):
-    """
-    Converts the uploaded image to the 28x56 grayscale format
-    that the model expects.
-    """
-    # Convert image to a NumPy array
-    img_array = np.array(image)
-    
-    # Ensure the image is grayscale
-    if len(img_array.shape) > 2 and img_array.shape[2] > 1:
-        gray_image = cv2.cvtColor(img_array, cv2.COLOR_BGR2GRAY)
+st.title("Handwritten Two-Digit Adder")
+st.write("Upload an image of two handwritten digits (side by side), and I'll predict each digit and their sum!")
+
+# File uploader
+uploaded_file = st.file_uploader("Upload an image", type=["png", "jpg", "jpeg"])
+
+def preprocess_digit(digit_img):
+    # Threshold (binary inversion so digits are white on black)
+    _, th = cv2.threshold(digit_img, 128, 255, cv2.THRESH_BINARY_INV)
+
+    # Find bounding box of digit
+    x, y, w, h = cv2.boundingRect(th)
+
+    # Crop digit
+    digit = th[y:y+h, x:x+w]
+
+    # Resize keeping aspect ratio (fit into 20x20)
+    h, w = digit.shape
+    if h > w:
+        new_h = 20
+        new_w = int(w * (20.0 / h))
     else:
-        gray_image = img_array
+        new_w = 20
+        new_h = int(h * (20.0 / w))
+    digit_resized = cv2.resize(digit, (new_w, new_h))
 
-    # Invert colors (model was trained on white digits on a black background)
-    inverted_image = cv2.bitwise_not(gray_image)
-    
-    # Resize to the model's expected input size (56 pixels wide, 28 pixels tall)
-    resized_image = cv2.resize(inverted_image, (56, 28))
-    
-    # Normalize pixel values to be between 0 and 1
-    normalized_image = resized_image.astype('float32') / 255.0
-    
-    # Reshape for the model: (1, height, width, channels)
-    reshaped_image = np.expand_dims(normalized_image, axis=[0, -1])
-    
-    return reshaped_image
+    # Put digit in 28x28 canvas
+    canvas = np.zeros((28, 28), dtype=np.uint8)
+    x_offset = (28 - new_w) // 2
+    y_offset = (28 - new_h) // 2
+    canvas[y_offset:y_offset+new_h, x_offset:x_offset+new_w] = digit_resized
 
-# --- MAIN APP INTERFACE ---
+    # Normalize and reshape
+    canvas = canvas.astype("float32") / 255.0
+    return canvas.reshape(1, 28, 28, 1)
 
-st.title("🔢 Handwritten Digit Sum Calculator")
-st.markdown("Upload an image of two digits written side-by-side.")
+if uploaded_file is not None:
+    # Read image
+    image = Image.open(uploaded_file).convert("L")  # grayscale
+    img = np.array(image)
 
-# Load the model
-model = load_keras_model()
+    # Resize to fixed size (28x56 for two digits side by side)
+    img_resized = cv2.resize(img, (56, 28))
 
-# Create a file uploader widget
-uploaded_file = st.file_uploader(
-    "Choose your handwritten image...", 
-    type=["png", "jpg", "jpeg"]
-)
+    # Split into left and right digit
+    left_digit = img_resized[:, :28]
+    right_digit = img_resized[:, 28:]
 
-if model is not None and uploaded_file is not None:
-    # If a file is uploaded, process it
-    image = Image.open(uploaded_file)
-    
-    # Display the uploaded image
-    st.image(image, caption='Your Uploaded Image', use_column_width=True)
-    
-    with st.spinner('🤖 Model is predicting...'):
-        # Preprocess the image and make a prediction
-        processed_image = preprocess_image(image)
-        predictions = model.predict(processed_image)
-        pred_A_probs, pred_B_probs = predictions[0], predictions[1]
-        
-        # Get the final predicted digits and their sum
-        pred_A = np.argmax(pred_A_probs)
-        pred_B = np.argmax(pred_B_probs)
-        pred_sum = pred_A + pred_B
+    # Predict
+    left_pred = np.argmax(digit_model.predict(preprocess_digit(left_digit)))
+    right_pred = np.argmax(digit_model.predict(preprocess_digit(right_digit)))
 
-    # Display the results
-    st.success("Prediction Complete!")
-    
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Predicted Digit 1", f"{pred_A}")
-    col2.metric("Predicted Digit 2", f"{pred_B}")
-    col3.metric("Final Sum", f"{pred_sum}")
+    # Compute sum
+    final_sum = left_pred + right_pred
+
+    # Show uploaded image
+    st.image(image, caption="Uploaded Image", use_column_width=True)
+
+    # Show results
+    st.subheader(f"Predicted Digit 1: {left_pred}")
+    st.subheader(f"Predicted Digit 2: {right_pred}")
+    st.subheader(f"Final Sum: {final_sum}")
